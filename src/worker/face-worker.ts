@@ -14,7 +14,7 @@
   (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
     const fixed = urls.map((url) => {
       if (typeof url === 'string' && url.startsWith('chrome-extension://')) {
-        console.debug('[MVA/worker] shim: fetching', url);
+        console.warn('[MVA/worker] shim: fetching', url);
         const xhr = new XMLHttpRequest();
         try {
           xhr.open('GET', url, false);
@@ -23,20 +23,24 @@
           console.error('[MVA/worker] shim XHR threw for', url, e);
           throw e;
         }
+        console.warn(
+          '[MVA/worker] shim: status',
+          xhr.status,
+          'len',
+          (xhr.responseText || '').length,
+        );
         if (xhr.status !== 200 && xhr.status !== 0) {
-          console.error('[MVA/worker] shim bad status', url, xhr.status);
           throw new Error(`importScripts shim: ${url} -> ${xhr.status}`);
         }
         const blob = new Blob([xhr.responseText], { type: 'application/javascript' });
         const blobUrl = URL.createObjectURL(blob);
-        console.debug('[MVA/worker] shim: blob URL ready for', url);
         return blobUrl;
       }
       return url;
     });
     return origImportScripts(...fixed);
   };
-  console.debug('[MVA/worker] importScripts shim installed');
+  console.warn('[MVA/worker] importScripts shim installed');
 })();
 
 import {
@@ -70,7 +74,9 @@ self.addEventListener('message', (ev: MessageEvent<InboundMsg>) => {
 
 async function handleInit(wasmRoot: string, modelPath: string): Promise<void> {
   try {
+    console.warn('[MVA/worker] handleInit wasmRoot=', wasmRoot);
     const fileset = await FilesetResolver.forVisionTasks(wasmRoot);
+    console.warn('[MVA/worker] fileset ready', fileset);
     faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
       baseOptions: {
         modelAssetPath: modelPath,
@@ -81,8 +87,10 @@ async function handleInit(wasmRoot: string, modelPath: string): Promise<void> {
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
     });
+    console.warn('[MVA/worker] faceLandmarker created');
     post({ type: 'READY' });
   } catch (e) {
+    console.error('[MVA/worker] handleInit failed', e);
     post({ type: 'ERROR', message: stringifyError(e) });
   }
 }
