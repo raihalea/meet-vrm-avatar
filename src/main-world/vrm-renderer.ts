@@ -359,8 +359,10 @@ export class VrmRenderer {
     const x = this.latest.pose[base + 0];
     const y = this.latest.pose[base + 1];
     const z = this.latest.pose[base + 2];
-    // 正規化画像座標を世界座標っぽいスケールに引き伸ばす
-    return new THREE.Vector3((x - 0.5) * 2, -(y - 0.5) * 2, z);
+    // 正規化画像座標を世界座標っぽいスケールに引き伸ばす。
+    // y は MediaPipe 画像座標 (上=0,下=1) で、VRM normalized bone の上下方向と
+    // 一致しているため符号反転 **しない** (実機テストで上下が逆になったため修正)。
+    return new THREE.Vector3((x - 0.5) * 2, (y - 0.5) * 2, z);
   }
 
   private applyArmIK(side: 'left' | 'right'): void {
