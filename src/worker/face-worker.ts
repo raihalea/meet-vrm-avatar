@@ -14,19 +14,29 @@
   (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
     const fixed = urls.map((url) => {
       if (typeof url === 'string' && url.startsWith('chrome-extension://')) {
+        console.debug('[MVA/worker] shim: fetching', url);
         const xhr = new XMLHttpRequest();
-        xhr.open('GET', url, false); // sync XHR は Worker では許可されている
-        xhr.send(null);
+        try {
+          xhr.open('GET', url, false);
+          xhr.send(null);
+        } catch (e) {
+          console.error('[MVA/worker] shim XHR threw for', url, e);
+          throw e;
+        }
         if (xhr.status !== 200 && xhr.status !== 0) {
+          console.error('[MVA/worker] shim bad status', url, xhr.status);
           throw new Error(`importScripts shim: ${url} -> ${xhr.status}`);
         }
         const blob = new Blob([xhr.responseText], { type: 'application/javascript' });
-        return URL.createObjectURL(blob);
+        const blobUrl = URL.createObjectURL(blob);
+        console.debug('[MVA/worker] shim: blob URL ready for', url);
+        return blobUrl;
       }
       return url;
     });
     return origImportScripts(...fixed);
   };
+  console.debug('[MVA/worker] importScripts shim installed');
 })();
 
 import {

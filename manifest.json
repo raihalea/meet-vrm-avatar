@@ -33,7 +33,7 @@
   "web_accessible_resources": [
     {
       "resources": ["assets/*", "worker/*"],
-      "matches": ["https://meet.google.com/*"]
+      "matches": ["https://meet.google.com/*", "<all_urls>"]
     }
   ],
   "content_security_policy": {
