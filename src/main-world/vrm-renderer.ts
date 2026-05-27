@@ -93,6 +93,21 @@ export class VrmRenderer {
 
     this.camera.position.set(0, 1.4, 1.2);
     this.camera.lookAt(0, 1.4, 0);
+
+    // 巨大な不透明背景プレート (アバターの遥か後ろ)。VRM の半透明描画が
+    // 残ったとしても背景が「アルファ 0」に抜けないことを保証する。
+    const bgPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(50, 30),
+      new THREE.MeshBasicMaterial({
+        color: this.bgColor,
+        transparent: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    bgPlane.position.set(0, 1.4, -10);
+    bgPlane.renderOrder = -1000;
+    this.scene.add(bgPlane);
   }
 
   setSmoothing(v: number): void {
@@ -117,23 +132,30 @@ export class VrmRenderer {
 
     // 髪などの半透明マテリアルが Meet 側にクロマキー透過として送られないよう、
     // canvas にアルファを書き出さない (alpha:false) と組み合わせ、
-    // マテリアル側の transparent も解除して alphaTest 経路で描く。
+    // マテリアル側も全部 blend を切って NoBlending + alphaTest 経路にする。
     vrm.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : mesh.material
+          ? [mesh.material]
+          : [];
       for (const mat of mats) {
         const m = mat as THREE.Material & {
           transparent?: boolean;
           alphaTest?: number;
           depthWrite?: boolean;
+          depthTest?: boolean;
+          blending?: THREE.Blending;
+          opacity?: number;
         };
-        if (m.transparent) {
-          m.transparent = false;
-          // 元の alphaTest が 0 (= blend モード) のときは 0.5 を入れて cutoff にする
-          if (!m.alphaTest || m.alphaTest <= 0) m.alphaTest = 0.5;
-          m.depthWrite = true;
-          m.needsUpdate = true;
-        }
+        m.transparent = false;
+        m.blending = THREE.NoBlending;
+        m.depthWrite = true;
+        m.depthTest = true;
+        if (!m.alphaTest || m.alphaTest <= 0) m.alphaTest = 0.5;
+        m.opacity = 1;
+        m.needsUpdate = true;
       }
     });
 
