@@ -29,80 +29,33 @@
       policy = tt.createPolicy('mva-script-loader', {
         createScriptURL: (input: string) => input,
       });
-      console.warn('[MVA/worker] trustedTypes policy created');
     } catch (e) {
       console.error('[MVA/worker] trustedTypes.createPolicy failed:', e);
     }
-  } else {
-    console.warn('[MVA/worker] trustedTypes API not present (no Trusted Types enforced)');
   }
   const toTrusted = (url: string): unknown => (policy ? policy.createScriptURL(url) : url);
 
-  // bind せず call で渡す方が importScripts の内部実装で context 問題を起こしにくい
   const origImportScripts = (self as DedicatedWorkerGlobalScope).importScripts;
   (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
     const fixed = urls.map((url) => {
       if (typeof url === 'string' && url.startsWith('chrome-extension://')) {
-        console.warn('[MVA/worker] shim: fetching', url);
         const xhr = new XMLHttpRequest();
-        try {
-          xhr.open('GET', url, false);
-          xhr.send(null);
-        } catch (e) {
-          console.error('[MVA/worker] shim XHR threw for', url, e);
-          throw e;
-        }
-        console.warn(
-          '[MVA/worker] shim: status',
-          xhr.status,
-          'len',
-          (xhr.responseText || '').length,
-        );
+        xhr.open('GET', url, false);
+        xhr.send(null);
         if (xhr.status !== 200 && xhr.status !== 0) {
           throw new Error(`importScripts shim: ${url} -> ${xhr.status}`);
         }
-        // 'text/javascript' の方が importScripts の MIME 判定で確実に通る
         const blob = new Blob([xhr.responseText], { type: 'text/javascript' });
-        const blobUrl = URL.createObjectURL(blob);
-        return blobUrl;
+        return URL.createObjectURL(blob);
       }
       return url;
     });
-    // Trusted Types が要求される環境では、生 string ではなく TrustedScriptURL を渡す
     const trustedArgs = fixed.map((u) => toTrusted(u));
-    const g = self as unknown as Record<string, unknown>;
-    console.warn(
-      '[MVA/worker] shim: before importScripts, ModuleFactory =',
-      typeof g.ModuleFactory,
-      'Module =',
-      typeof g.Module,
-    );
-    let ret: unknown;
-    try {
-      // TrustedScriptURL を string として受け入れる関数シグネチャに合わせて cast
-      ret = (origImportScripts as (...a: unknown[]) => unknown).call(self, ...trustedArgs);
-    } catch (e) {
-      console.error(
-        '[MVA/worker] origImportScripts threw:',
-        e,
-        'name=',
-        (e as Error)?.name,
-        'msg=',
-        (e as Error)?.message,
-        'isTypeError=',
-        e instanceof TypeError,
-      );
-      throw e;
-    }
-    console.warn(
-      '[MVA/worker] shim: after importScripts, ModuleFactory =',
-      typeof g.ModuleFactory,
-      'Module =',
-      typeof g.Module,
-    );
-    return ret as void;
+    return (origImportScripts as (...a: unknown[]) => unknown).call(
+      self,
+      ...trustedArgs,
+    ) as void;
   };
-  console.warn('[MVA/worker] importScripts shim installed');
 })();
 
 import {
@@ -159,16 +112,7 @@ async function handleInit(
   poseModelPath: string,
 ): Promise<void> {
   try {
-    console.warn(
-      '[MVA/worker] handleInit wasmRoot=',
-      wasmRoot,
-      'modelPath=',
-      modelPath,
-      'poseModelPath=',
-      poseModelPath,
-    );
     const fileset = await FilesetResolver.forVisionTasks(wasmRoot);
-    console.warn('[MVA/worker] fileset ready', fileset);
     faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
       baseOptions: {
         modelAssetPath: modelPath,
@@ -179,7 +123,6 @@ async function handleInit(
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
     });
-    console.warn('[MVA/worker] faceLandmarker created');
 
     // Pose 推論器も初期化 (失敗してもアプリは止めない — 顔だけで継続)
     try {
@@ -192,9 +135,8 @@ async function handleInit(
         numPoses: 1,
         outputSegmentationMasks: false,
       });
-      console.warn('[MVA/worker] poseLandmarker created');
     } catch (e) {
-      console.error('[MVA/worker] poseLandmarker init failed (continuing face-only)', e);
+      console.warn('[MVA/worker] poseLandmarker init failed (continuing face-only)', e);
       poseLandmarker = null;
     }
     post({ type: 'READY' });

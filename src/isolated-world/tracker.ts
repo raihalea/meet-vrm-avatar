@@ -91,15 +91,12 @@ export class FaceTracker {
       this.rejectReady?.(new Error(`worker error: ${e.message || 'unknown'}`));
     });
 
-    const initMsg = {
-      type: 'INIT' as const,
+    this.worker.postMessage({
+      type: 'INIT',
       wasmRoot: assetUrl(RESOURCE_PATHS.wasmRoot),
       modelPath: assetUrl(RESOURCE_PATHS.faceLandmarker),
       poseModelPath: assetUrl(RESOURCE_PATHS.poseLandmarker),
-    };
-    console.warn('[MVA/iso] sending INIT to worker:', initMsg);
-    this.worker.postMessage(initMsg);
-    console.debug('[MVA/iso] worker INIT posted');
+    });
     return this.workerReady;
   }
 
@@ -209,7 +206,6 @@ export class FaceTracker {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'READY':
-        console.debug('[MVA/iso] worker READY');
         this.resolveReady?.();
         break;
       case 'TRACK':

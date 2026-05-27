@@ -199,3 +199,59 @@
   どこかで「video → bitmap」変換する必要がある。
 - 現状はその変換を ISOLATED 側で済ませている。これにより Worker は
   純粋に推論だけを行う。
+
+## D13. 腕トラッキング (PoseLandmarker + 簡易 IK)
+
+- **モデル**: `pose_landmarker_lite.task` (約 5.5MB) を `assets/` に同梱、
+  Worker 内で `FaceLandmarker` と並行起動。
+- **タイムスタンプ**: 同じ ts で face → pose と続けて `detectForVideo` を呼ぶと
+  MediaPipe 内部の単調増加チェックで `INVALID_ARGUMENT: Packet timestamp
+  mismatch` になるため、`faceTs = N`, `poseTs = N + 1` と独立採番している。
+- **左右マッピング**: getUserMedia は非鏡像 (生映像) を返す一方、ユーザーは
+  自分のタイルを鏡像で見るのが自然。整合性のため:
+  - `getPoseVec` で x 座標を反転 (`-(x - 0.5) * 2`)
+  - `applyArmIK` で `poseSide = side === 'left' ? 'right' : 'left'` と
+    左右マッピングも反転
+  - **両方反転** することで「ユーザーが右手を上げたとき、画面上の右側に
+    映るアバターの腕 (= アバター解剖学的左腕) が上がる」自然な動作になる。
+- **VRM bone default 方向**: `(1, 0, 0)` 決め打ちは VRM 実装によりズレるため、
+  `lowerArm.position.normalize()` で **子 bone の rest pose 位置から
+  動的取得**。これで normalize 仕様の差にロバスト。
+- **手のひら向き**: lowerArm の最終回転に「前腕の長さ方向 (= lowerDefaultDir)
+  まわり 180°ひねり」を `multiply`。hand bone 自身を回転させるとメッシュの
+  面が裏返って消えるので、親側でひねって肘から先全体を回す。
+- **前方リフト**: 腕を上げると自然に体の前に出るよう、`worldY > 0` のとき
+  `worldZ -= worldY * 0.5` で前方オフセット。shoulder→elbow の差分計算に
+  乗るため、肘の方が高い (=腕を上げている) ほど前に出る。
+- **スムージング**: Pose Lite は揺れが大きいため腕用は表情用より強い保持率
+  (`armA = 1 - (1 - smoothing) * 0.15`)。slider 0 でも実質 85% 保持。
+
+## D14. 頭部ピッチの符号調整
+
+- 初期実装で `extractHeadEulerFromMatrix` の `euler.x` を `-euler.x` に
+  反転していたが、実機テストで上下逆になることが判明し、ピッチは反転を
+  解除 (`euler.x` をそのまま)。ヨー (左右) は鏡像合わせのため反転継続。
+
+## D15. 背景カスタマイズ (色 / 画像)
+
+- **狙い**: Meet のバーチャル背景機能はアバター映像にうまく作用しない
+  (髪などの細部が誤って切り抜かれる、D15 別注記)。代替として拡張側で
+  アバターの背景を制御できるようにする。
+- **実装**: `settings.backgroundColor` (16進カラー) と `settings.backgroundImage`
+  (画像 dataURL) を追加。
+  - `vrm-renderer` で巨大な背景プレート (`MeshBasicMaterial`) の `color`
+    または `map` テクスチャを切り替え。
+  - 画像が設定されていればテクスチャ優先、なければ単色。
+- **保存**: `chrome.storage.local` に Base64 (dataURL) で保存。
+  `unlimitedStorage` permission により数MB級も問題なし。
+- **popup**: カラーピッカー + ファイル入力 + クリアボタン。
+- **既知の制約**: プレート (50:30) に強制フィットで引き伸ばし。
+
+## D16. Meet のバーチャル背景による髪の透過は拡張側では制御不可
+
+- Meet が受信した映像に対してセグメンテーション ML を適用し、 アバターの
+  髪のような細部を「背景」と誤判定して切り抜くことがある。
+- 拡張側で `WebGLRenderer({alpha:false})`、 全マテリアル `NoBlending`、
+  巨大背景プレート、 などあらゆる方法でアルファチャネルを潰しても、
+  Meet 側の AI セグメンテーションは画素値ベースで判定するため防げない。
+- → Meet 側で「視覚効果なし」を選んで使う前提とする。
