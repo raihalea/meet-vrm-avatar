@@ -421,20 +421,6 @@ export class VrmRenderer {
     } else {
       this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - armA);
     }
-
-    // 手のひら↔甲を入れ替えるため lowerArm の最終回転に「前腕軸まわり 180°ひねり」
-    // を加える。hand bone 自体を反転させるとメッシュの面が裏返って消えるので、
-    // 親の lowerArm 側でひねって手首から先ごと回す。
-    // normalized humanoid では local Y 軸が骨の長さ方向 (肘→手首)。
-    const wristTwist = new THREE.Quaternion().setFromAxisAngle(
-      new THREE.Vector3(0, 1, 0),
-      Math.PI,
-    );
-    const finalLowerQuat = this.smoothedArmQuats[lowerKey].clone().multiply(wristTwist);
-    lowerArm.quaternion.copy(finalLowerQuat);
-
-    // hand 自体は identity のまま (デフォルトのまま動かさない)
-    const hand = humanoid.getNormalizedBoneNode(`${side}Hand`);
-    if (hand) hand.quaternion.identity();
+    lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
   }
 }
