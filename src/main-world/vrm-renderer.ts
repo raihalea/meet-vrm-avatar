@@ -1,4 +1,5 @@
 // three + @pixiv/three-vrm で VRM を canvas に描画するレンダラ
+// M5: 描画モードを 'avatar' / 'passthrough' / 'idle' で切替できる
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
@@ -16,6 +17,8 @@ interface TrackingFrame {
   ts: number;
 }
 
+export type RenderMode = 'avatar' | 'passthrough' | 'idle';
+
 const CLAMP_HEAD_RAD = (35 * Math.PI) / 180; // ±35°
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -27,11 +30,8 @@ function clamp(v: number, lo: number, hi: number): number {
  * VRM head ボーンに直接適用するためのオイラー角を返す。
  */
 function extractHeadEulerFromMatrix(m: Float32Array): THREE.Euler {
-  // MediaPipe matrix は列優先 (data[col*4 + row])
   const mat = new THREE.Matrix4().fromArray(m);
   const euler = new THREE.Euler().setFromRotationMatrix(mat, 'YXZ');
-  // 座標系の差を吸収: MediaPipe の x/y は画像座標寄りなので符号反転して
-  // 「カメラに対して右を向いたらアバターも右を向く」ように合わせる。
   return new THREE.Euler(
     clamp(-euler.x, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
     clamp(-euler.y, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
@@ -64,6 +64,13 @@ export class VrmRenderer {
   private rafId: number | null = null;
   private latest: TrackingFrame | null = null;
 
+  // M5: 描画モード
+  private mode: RenderMode = 'idle';
+
+  // パススルー用: 実カメラ映像を canvas に描画する
+  private passthroughVideo: HTMLVideoElement | null = null;
+  private ctx2d: CanvasRenderingContext2D | null = null;
+
   // スムージング用に保持する補間後の値
   private smoothedBlendshapes: Float32Array | null = null;
   private smoothedHeadEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -77,7 +84,6 @@ export class VrmRenderer {
     this.canvas.width = 1280;
     this.canvas.height = 720;
 
-    // シーンの基本構成
     this.scene.background = this.bgColor;
     const hemi = new THREE.HemisphereLight(0xffffff, 0x444466, 1.0);
     this.scene.add(hemi);
@@ -103,7 +109,6 @@ export class VrmRenderer {
     const vrm = gltf.userData.vrm as VRM | undefined;
     if (!vrm) throw new Error('VRM data not found in gltf');
 
-    // 不要要素を除去して軽量化
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     VRMUtils.combineSkeletons(gltf.scene);
 
@@ -120,27 +125,30 @@ export class VrmRenderer {
   }
 
   ensureStarted(size: RendererSize): void {
-    if (!this.renderer) {
-      this.renderer = new THREE.WebGLRenderer({
-        canvas: this.canvas,
-        antialias: true,
-        alpha: false,
-        preserveDrawingBuffer: false,
-      });
-      this.renderer.setPixelRatio(1);
-      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    }
     this.size = size;
     this.canvas.width = size.width;
     this.canvas.height = size.height;
-    this.renderer.setSize(size.width, size.height, false);
-    this.camera.aspect = size.width / size.height;
-    this.camera.updateProjectionMatrix();
-
+    this.ensureContext();
     if (!this.running) {
       this.running = true;
       this.loop();
     }
+  }
+
+  /** 描画モード切替 (即時) */
+  setMode(mode: RenderMode, passthroughVideo?: HTMLVideoElement): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    if (mode === 'passthrough') {
+      this.passthroughVideo = passthroughVideo ?? null;
+    } else {
+      this.passthroughVideo = null;
+    }
+    console.debug('[MVA/main] renderer mode ->', mode);
+  }
+
+  getMode(): RenderMode {
+    return this.mode;
   }
 
   stop(): void {
@@ -155,13 +163,59 @@ export class VrmRenderer {
     this.latest = frame;
   }
 
+  private ensureContext(): void {
+    if (this.mode === 'avatar' || this.mode === 'idle') {
+      if (!this.renderer) {
+        this.renderer = new THREE.WebGLRenderer({
+          canvas: this.canvas,
+          antialias: true,
+          alpha: false,
+          preserveDrawingBuffer: false,
+        });
+        this.renderer.setPixelRatio(1);
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      }
+      if (this.size) {
+        this.renderer.setSize(this.size.width, this.size.height, false);
+        this.camera.aspect = this.size.width / this.size.height;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+    // passthrough モードは 2D context が必要だが、WebGL コンテキストと同じ canvas に
+    // 両立できないため切替時は WebGL を破棄する (M5 の即時切替は実用上 OK)
+    if (this.mode === 'passthrough' && !this.ctx2d) {
+      if (this.renderer) {
+        this.renderer.dispose();
+        this.renderer = null;
+      }
+      const c = this.canvas.getContext('2d');
+      if (c) this.ctx2d = c;
+    }
+    if (this.mode !== 'passthrough' && this.ctx2d) {
+      this.ctx2d = null;
+    }
+  }
+
   private loop = (): void => {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.loop);
 
+    this.ensureContext();
     const delta = this.clock.getDelta();
+
+    if (this.mode === 'passthrough') {
+      this.drawPassthrough();
+      return;
+    }
+
+    if (this.mode === 'idle') {
+      // 静止画 (背景色のみ) を 1 回描画。低負荷で十分。
+      if (this.renderer) this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    // avatar mode
     if (this.vrm && this.expressionAdapter && this.latest) {
-      // ブレンドシェイプ スムージング
       const incoming = this.latest.blendshapes;
       if (!this.smoothedBlendshapes || this.smoothedBlendshapes.length !== incoming.length) {
         this.smoothedBlendshapes = new Float32Array(incoming);
@@ -173,7 +227,6 @@ export class VrmRenderer {
       }
       applyBlendshapesToVrm(this.smoothedBlendshapes, this.expressionAdapter);
 
-      // 頭部回転 スムージング
       const targetEuler = extractHeadEulerFromMatrix(this.latest.headMatrix);
       const a = this.smoothing;
       this.smoothedHeadEuler.x = this.smoothedHeadEuler.x * a + targetEuler.x * (1 - a);
@@ -197,6 +250,31 @@ export class VrmRenderer {
     if (this.vrm) this.vrm.update(delta);
     if (this.renderer) this.renderer.render(this.scene, this.camera);
   };
+
+  private drawPassthrough(): void {
+    const v = this.passthroughVideo;
+    const ctx = this.ctx2d;
+    if (!ctx || !v || v.readyState < 2) return;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    // アスペクト維持の cover 描画
+    const sw = v.videoWidth || w;
+    const sh = v.videoHeight || h;
+    const targetRatio = w / h;
+    const srcRatio = sw / sh;
+    let sx = 0;
+    let sy = 0;
+    let sWidth = sw;
+    let sHeight = sh;
+    if (srcRatio > targetRatio) {
+      sWidth = sh * targetRatio;
+      sx = (sw - sWidth) / 2;
+    } else {
+      sHeight = sw / targetRatio;
+      sy = (sh - sHeight) / 2;
+    }
+    ctx.drawImage(v, sx, sy, sWidth, sHeight, 0, 0, w, h);
+  }
 
   getSize(): RendererSize | null {
     return this.size;
