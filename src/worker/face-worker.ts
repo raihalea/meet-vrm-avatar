@@ -38,7 +38,21 @@
       }
       return url;
     });
-    return origImportScripts(...fixed);
+    const g = self as unknown as Record<string, unknown>;
+    console.warn(
+      '[MVA/worker] shim: before importScripts, ModuleFactory =',
+      typeof g.ModuleFactory,
+      'Module =',
+      typeof g.Module,
+    );
+    const ret = origImportScripts(...fixed);
+    console.warn(
+      '[MVA/worker] shim: after importScripts, ModuleFactory =',
+      typeof g.ModuleFactory,
+      'Module =',
+      typeof g.Module,
+    );
+    return ret;
   };
   console.warn('[MVA/worker] importScripts shim installed');
 })();
