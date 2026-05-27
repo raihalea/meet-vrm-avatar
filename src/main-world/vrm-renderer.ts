@@ -420,5 +420,13 @@ export class VrmRenderer {
       this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - armA);
     }
     lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
+
+    // 手のひらの向きを 180° 反転 (lowerArm の local Y軸まわり)。
+    // VRM T-pose では両手の手のひらが下向きになっており、自撮りカメラ越しに
+    // 自分に向けるには反転オフセットが必要。
+    const hand = humanoid.getNormalizedBoneNode(`${side}Hand`);
+    if (hand) {
+      hand.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    }
   }
 }
