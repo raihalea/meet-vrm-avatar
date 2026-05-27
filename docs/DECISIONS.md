@@ -170,6 +170,27 @@
     のトップレベル実行の順で行われるため、`createFromOptions` 呼び出し前に
     確実に上書きされる。
 
+## D11.7. Trusted Types ポリシーで importScripts を通す
+
+- **症状**: D11.6 の shim を実装した後、`origImportScripts(blobUrl)` を呼ぶと
+  `TypeError: Failed to execute 'importScripts' on 'WorkerGlobalScope':
+  This document requires 'TrustedScriptURL' assignment.` が発生。
+- **原因**: Google Meet (`meet.google.com`) は CSP で **Trusted Types** を強制
+  適用している。生の文字列 URL を `importScripts` / `Worker()` / `eval` 等の
+  「injection sink」に渡すことが禁止され、`TrustedScriptURL` オブジェクトを
+  渡す必要がある。Worker は blob origin で起動するが、blob は親 origin
+  (`meet.google.com`) を継承するため同じ Trusted Types ポリシーが適用される。
+- **解決**: Worker 起動直後に `self.trustedTypes.createPolicy('mva-script-loader', ...)`
+  でカスタムポリシーを作成。shim 内で `importScripts` に渡す前に
+  `policy.createScriptURL(blobUrl)` で TrustedScriptURL に変換する。
+- **ポリシー名**: 多くの場合 CSP の `trusted-types` ディレクティブで明示
+  ホワイトリスト指定されていなければ任意の名前で作成可能。`mva-script-loader`
+  という拡張固有の名前を使う。もし Meet 側 CSP で許可されない名前なら
+  `createPolicy` 自体が例外を投げるので、その時はログで判明する。
+- **D11.6 (shim) との関係**: shim は (1) cross-origin URL を blob URL に
+  変換し、(2) Trusted Types ポリシーで TrustedScriptURL に昇格する、という
+  **2 段階の前処理**を担う。両方揃って初めて Meet 上で MediaPipe が動く。
+
 ## D11.1. (補足) どうして OffscreenCanvas を Worker に送らないのか
 
 - HTMLVideoElement → ImageBitmap は ISOLATED world で生成し、`transfer` で

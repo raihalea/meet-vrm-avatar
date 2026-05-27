@@ -10,6 +10,34 @@
 // Blob URL に変換してから渡す」shim でラップする。
 // これにより MediaPipe 内部の wasm loader 取得 (ta()) が透過的に通る。
 (() => {
+  // Meet は Trusted Types を強制適用しているため、importScripts に
+  // 生の文字列 URL を渡すと TypeError になる (TrustedScriptURL が必要)。
+  // Worker は blob:https://meet.google.com/... origin で起動するため
+  // 同じ CSP/Trusted Types ポリシーが適用される。
+  // → 自分で TrustedTypePolicy を作って URL を変換する。
+  type ScriptURLPolicy = { createScriptURL: (input: string) => unknown };
+  type TT = {
+    createPolicy: (
+      name: string,
+      rules: { createScriptURL: (input: string) => string },
+    ) => ScriptURLPolicy;
+  };
+  const tt = (self as unknown as { trustedTypes?: TT }).trustedTypes;
+  let policy: ScriptURLPolicy | null = null;
+  if (tt) {
+    try {
+      policy = tt.createPolicy('mva-script-loader', {
+        createScriptURL: (input: string) => input,
+      });
+      console.warn('[MVA/worker] trustedTypes policy created');
+    } catch (e) {
+      console.error('[MVA/worker] trustedTypes.createPolicy failed:', e);
+    }
+  } else {
+    console.warn('[MVA/worker] trustedTypes API not present (no Trusted Types enforced)');
+  }
+  const toTrusted = (url: string): unknown => (policy ? policy.createScriptURL(url) : url);
+
   // bind せず call で渡す方が importScripts の内部実装で context 問題を起こしにくい
   const origImportScripts = (self as DedicatedWorkerGlobalScope).importScripts;
   (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
@@ -40,6 +68,8 @@
       }
       return url;
     });
+    // Trusted Types が要求される環境では、生 string ではなく TrustedScriptURL を渡す
+    const trustedArgs = fixed.map((u) => toTrusted(u));
     const g = self as unknown as Record<string, unknown>;
     console.warn(
       '[MVA/worker] shim: before importScripts, ModuleFactory =',
@@ -49,7 +79,8 @@
     );
     let ret: unknown;
     try {
-      ret = origImportScripts.call(self, ...fixed);
+      // TrustedScriptURL を string として受け入れる関数シグネチャに合わせて cast
+      ret = (origImportScripts as (...a: unknown[]) => unknown).call(self, ...trustedArgs);
     } catch (e) {
       console.error(
         '[MVA/worker] origImportScripts threw:',
