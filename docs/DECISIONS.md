@@ -153,6 +153,23 @@
 - **トレードオフ**: Worker 起動が初回 fetch 分だけ遅くなる (200KB 程度)。
   Blob URL は 60 秒後に `revokeObjectURL` してリーク防止。
 
+## D11.6. Worker 内で `importScripts` を Blob URL 経由にする shim
+
+- **症状**: D11.5 で blob URL から Worker を起動した後、Worker 内で MediaPipe の
+  `createFromOptions` を呼ぶと `ModuleFactory not set.` が発生。
+- **原因**: Worker の origin は blob:。そこから `importScripts('chrome-extension://...')`
+  は cross-origin で弾かれる。MediaPipe 内部の wasm loader 取得関数 (`ta()`) が
+  そのまま例外を投げ、`self.ModuleFactory` がセットされないまま MediaPipe が続行
+  し、後段のチェックで失敗する。
+- **解決**: Worker のエントリポイントの先頭で `self.importScripts` を上書きする
+  shim を仕込む。chrome-extension URL が渡されたら **同期 XHR で取得→Blob URL 化**
+  し、その blob URL で元の importScripts を呼ぶ。Blob URL は同一 origin として
+  扱われるため成功する。
+  - 同期 XHR は Worker (DedicatedWorkerGlobalScope) では引き続き許可されている。
+  - shim 取り付けは esbuild IIFE バンドルでも依存モジュール初期化 → エントリポイント
+    のトップレベル実行の順で行われるため、`createFromOptions` 呼び出し前に
+    確実に上書きされる。
+
 ## D11.1. (補足) どうして OffscreenCanvas を Worker に送らないのか
 
 - HTMLVideoElement → ImageBitmap は ISOLATED world で生成し、`transfer` で

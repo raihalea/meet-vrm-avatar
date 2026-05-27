@@ -3,6 +3,32 @@
 // loader JS を DOM に挿入するため、Meet の厳しい CSP (script-src) に
 // ブロックされる (spec §2.1.3 で指摘された罠そのもの)。
 // Worker 内では importScripts が使えるため、loader はそちら経路で動く。
+//
+// ただし、この Worker 自体は Blob URL で起動されている (cross-origin 回避のため)。
+// Blob origin から chrome-extension:// URL への importScripts は cross-origin で
+// 弾かれるため、importScripts() を「chrome-extension URL を同期 XHR で取得して
+// Blob URL に変換してから渡す」shim でラップする。
+// これにより MediaPipe 内部の wasm loader 取得 (ta()) が透過的に通る。
+(() => {
+  const origImportScripts = (self as DedicatedWorkerGlobalScope).importScripts.bind(self);
+  (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
+    const fixed = urls.map((url) => {
+      if (typeof url === 'string' && url.startsWith('chrome-extension://')) {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', url, false); // sync XHR は Worker では許可されている
+        xhr.send(null);
+        if (xhr.status !== 200 && xhr.status !== 0) {
+          throw new Error(`importScripts shim: ${url} -> ${xhr.status}`);
+        }
+        const blob = new Blob([xhr.responseText], { type: 'application/javascript' });
+        return URL.createObjectURL(blob);
+      }
+      return url;
+    });
+    return origImportScripts(...fixed);
+  };
+})();
+
 import {
   FaceLandmarker,
   FilesetResolver,
