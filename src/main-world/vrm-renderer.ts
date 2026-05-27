@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
 import { applyBlendshapesToVrm, type ExpressionTarget } from './blendshape-map.js';
+import { POSE_KEYS, type PoseKey } from '../shared/protocol.js';
 
 interface RendererSize {
   width: number;
@@ -14,6 +15,7 @@ interface RendererSize {
 interface TrackingFrame {
   blendshapes: Float32Array;
   headMatrix: Float32Array;
+  pose: Float32Array;
   ts: number;
 }
 
@@ -74,6 +76,8 @@ export class VrmRenderer {
   // スムージング用に保持する補間後の値
   private smoothedBlendshapes: Float32Array | null = null;
   private smoothedHeadEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  // 腕ボーン回転のスムージング (左右 × upper/lower)
+  private smoothedArmQuats: Record<string, THREE.Quaternion> = {};
 
   private smoothing = 0.4;
   private bgColor = new THREE.Color(0x202833);
@@ -296,6 +300,11 @@ export class VrmRenderer {
             'YXZ',
           );
         }
+        // 腕 IK: pose が来ているフレームのみ反映
+        if (this.latest.pose.length > 0) {
+          this.applyArmIK('left');
+          this.applyArmIK('right');
+        }
       }
     }
 
@@ -330,5 +339,87 @@ export class VrmRenderer {
 
   getSize(): RendererSize | null {
     return this.size;
+  }
+
+  /**
+   * MediaPipe pose の正規化画像座標 (x,y in [0,1], z は深さ) を VRM 用 world
+   * 方向ベクトルへ変換するヘルパ。
+   * - MediaPipe x: 画像右方向 → カメラから見て被写体の左半身が +X 側に映る
+   *   (ユーザーが正面ならミラー前提)。VRM ではアバターから見て右が +X。
+   *   素直に「画像 x を VRM x に」マップして OK (反転不要)。
+   * - MediaPipe y: 画像下方向 → VRM では下が -Y なので符号反転。
+   * - MediaPipe z: 手前が負、奥が正 → VRM では前が -Z なのでそのまま使う
+   *   (符号合わせは経験則で調整)。
+   */
+  private getPoseVec(key: PoseKey): THREE.Vector3 | null {
+    if (!this.latest || this.latest.pose.length === 0) return null;
+    const idx = POSE_KEYS.indexOf(key);
+    if (idx < 0) return null;
+    const base = idx * 3;
+    const x = this.latest.pose[base + 0];
+    const y = this.latest.pose[base + 1];
+    const z = this.latest.pose[base + 2];
+    // 正規化画像座標を世界座標っぽいスケールに引き伸ばす
+    return new THREE.Vector3((x - 0.5) * 2, -(y - 0.5) * 2, z);
+  }
+
+  private applyArmIK(side: 'left' | 'right'): void {
+    if (!this.vrm) return;
+    const humanoid = this.vrm.humanoid;
+    if (!humanoid) return;
+
+    // MediaPipe の left/right はユーザーの解剖学的左右
+    const shoulder = this.getPoseVec(`${side}Shoulder` as PoseKey);
+    const elbow = this.getPoseVec(`${side}Elbow` as PoseKey);
+    const wrist = this.getPoseVec(`${side}Wrist` as PoseKey);
+    if (!shoulder || !elbow || !wrist) return;
+
+    const upperArm = humanoid.getNormalizedBoneNode(`${side}UpperArm`);
+    const lowerArm = humanoid.getNormalizedBoneNode(`${side}LowerArm`);
+    if (!upperArm || !lowerArm) return;
+
+    // VRM T-pose ではこの方向に腕が伸びている (鏡像のため左右が逆になっている
+    // 可能性は実機で要調整)
+    const defaultDir = side === 'left'
+      ? new THREE.Vector3(1, 0, 0)
+      : new THREE.Vector3(-1, 0, 0);
+
+    // 肩 → 肘の方向
+    const upperDir = elbow.clone().sub(shoulder);
+    if (upperDir.lengthSq() < 1e-6) return;
+    upperDir.normalize();
+
+    // upperArm のローカル回転 = default → 目標
+    const upperLocalQuat = new THREE.Quaternion().setFromUnitVectors(defaultDir, upperDir);
+
+    // スムージング (slerp で前フレームから補間)
+    const a = this.smoothing;
+    const upperKey = `${side}Upper`;
+    if (!this.smoothedArmQuats[upperKey]) {
+      this.smoothedArmQuats[upperKey] = upperLocalQuat.clone();
+    } else {
+      this.smoothedArmQuats[upperKey].slerp(upperLocalQuat, 1 - a);
+    }
+    upperArm.quaternion.copy(this.smoothedArmQuats[upperKey]);
+
+    // lowerArm: 肘 → 手首の world 方向を、upperArm の world 回転を考慮して
+    // local 回転に変換する
+    const lowerDir = wrist.clone().sub(elbow);
+    if (lowerDir.lengthSq() < 1e-6) return;
+    lowerDir.normalize();
+
+    upperArm.updateMatrixWorld(true);
+    const upperWorldQuat = new THREE.Quaternion();
+    upperArm.getWorldQuaternion(upperWorldQuat);
+    const lowerWorldQuat = new THREE.Quaternion().setFromUnitVectors(defaultDir, lowerDir);
+    const lowerLocalQuat = upperWorldQuat.clone().invert().multiply(lowerWorldQuat);
+
+    const lowerKey = `${side}Lower`;
+    if (!this.smoothedArmQuats[lowerKey]) {
+      this.smoothedArmQuats[lowerKey] = lowerLocalQuat.clone();
+    } else {
+      this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - a);
+    }
+    lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
   }
 }

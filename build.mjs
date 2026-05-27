@@ -80,6 +80,15 @@ async function copyStaticAssets() {
   } else {
     console.warn('[build] WARN: assets/face_landmarker.task not found — tracking will fail');
   }
+
+  // PoseLandmarker モデル
+  const poseSrc = path.join(ROOT, 'assets', 'pose_landmarker_lite.task');
+  const poseDst = path.join(DIST, 'assets', 'mediapipe', 'pose_landmarker_lite.task');
+  if (existsSync(poseSrc)) {
+    await copyFile(poseSrc, poseDst);
+  } else {
+    console.warn('[build] WARN: assets/pose_landmarker_lite.task not found — arm tracking off');
+  }
 }
 
 function makeBuildOptions(entry) {

@@ -108,33 +108,56 @@
 import {
   FaceLandmarker,
   FilesetResolver,
+  PoseLandmarker,
   type FaceLandmarkerResult,
+  type PoseLandmarkerResult,
 } from '@mediapipe/tasks-vision';
-import { BLENDSHAPE_INDEX, BLENDSHAPE_NAMES } from '../shared/protocol.js';
+import {
+  BLENDSHAPE_INDEX,
+  BLENDSHAPE_NAMES,
+  POSE_KEYS,
+  POSE_SOURCE_INDEX,
+} from '../shared/protocol.js';
 
 type InboundMsg =
-  | { type: 'INIT'; wasmRoot: string; modelPath: string }
+  | {
+      type: 'INIT';
+      wasmRoot: string;
+      modelPath: string;
+      poseModelPath: string;
+    }
   | { type: 'FRAME'; bitmap: ImageBitmap; ts: number };
 
 type OutboundMsg =
   | { type: 'READY' }
   | { type: 'ERROR'; message: string }
-  | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number };
+  | {
+      type: 'TRACK';
+      blendshapes: Float32Array;
+      headMatrix: Float32Array;
+      pose: Float32Array;
+      ts: number;
+    };
 
 let faceLandmarker: FaceLandmarker | null = null;
+let poseLandmarker: PoseLandmarker | null = null;
 let lastTs = 0;
 
 self.addEventListener('message', (ev: MessageEvent<InboundMsg>) => {
   const msg = ev.data;
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'INIT') {
-    void handleInit(msg.wasmRoot, msg.modelPath);
+    void handleInit(msg.wasmRoot, msg.modelPath, msg.poseModelPath);
   } else if (msg.type === 'FRAME') {
     handleFrame(msg.bitmap, msg.ts);
   }
 });
 
-async function handleInit(wasmRoot: string, modelPath: string): Promise<void> {
+async function handleInit(
+  wasmRoot: string,
+  modelPath: string,
+  poseModelPath: string,
+): Promise<void> {
   try {
     console.warn('[MVA/worker] handleInit wasmRoot=', wasmRoot);
     const fileset = await FilesetResolver.forVisionTasks(wasmRoot);
@@ -150,6 +173,23 @@ async function handleInit(wasmRoot: string, modelPath: string): Promise<void> {
       outputFacialTransformationMatrixes: true,
     });
     console.warn('[MVA/worker] faceLandmarker created');
+
+    // Pose 推論器も初期化 (失敗してもアプリは止めない — 顔だけで継続)
+    try {
+      poseLandmarker = await PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: poseModelPath,
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        numPoses: 1,
+        outputSegmentationMasks: false,
+      });
+      console.warn('[MVA/worker] poseLandmarker created');
+    } catch (e) {
+      console.error('[MVA/worker] poseLandmarker init failed (continuing face-only)', e);
+      poseLandmarker = null;
+    }
     post({ type: 'READY' });
   } catch (e) {
     console.error('[MVA/worker] handleInit failed', e);
@@ -166,19 +206,29 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
   if (ts <= lastTs) ts = lastTs + 1;
   lastTs = ts;
 
-  let result: FaceLandmarkerResult | null = null;
+  let faceResult: FaceLandmarkerResult | null = null;
+  let poseResult: PoseLandmarkerResult | null = null;
   try {
-    result = faceLandmarker.detectForVideo(bitmap, ts);
+    faceResult = faceLandmarker.detectForVideo(bitmap, ts);
+    if (poseLandmarker) {
+      try {
+        poseResult = poseLandmarker.detectForVideo(bitmap, ts);
+      } catch (e) {
+        // pose だけが落ちても face は続ける
+        console.warn('[MVA/worker] pose detectForVideo failed', e);
+        poseResult = null;
+      }
+    }
   } catch (e) {
     post({ type: 'ERROR', message: `detectForVideo: ${stringifyError(e)}` });
     return;
   } finally {
     bitmap.close();
   }
-  if (!result) return;
+  if (!faceResult) return;
 
   const blendshapes = new Float32Array(BLENDSHAPE_NAMES.length);
-  const bsList = result.faceBlendshapes;
+  const bsList = faceResult.faceBlendshapes;
   if (bsList && bsList.length > 0) {
     for (const c of bsList[0].categories) {
       const idx = BLENDSHAPE_INDEX[c.categoryName];
@@ -186,7 +236,7 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
     }
   }
   const headMatrix = new Float32Array(16);
-  const matList = result.facialTransformationMatrixes;
+  const matList = faceResult.facialTransformationMatrixes;
   if (matList && matList.length > 0) {
     const src = matList[0].data;
     for (let i = 0; i < 16 && i < src.length; i++) headMatrix[i] = src[i];
@@ -197,7 +247,24 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
     headMatrix[15] = 1;
   }
 
-  postTrack({ type: 'TRACK', blendshapes, headMatrix, ts });
+  // pose: 検出できた場合のみ POSE_KEYS の関節を x,y,z 順に詰める。
+  // 「正規化された画像座標 (0..1)」 + z は深さ (おおむね負が前、正が奥)。
+  let pose = new Float32Array(0);
+  if (poseResult && poseResult.landmarks && poseResult.landmarks.length > 0) {
+    const lm = poseResult.landmarks[0];
+    pose = new Float32Array(POSE_KEYS.length * 3);
+    for (let i = 0; i < POSE_KEYS.length; i++) {
+      const srcIdx = POSE_SOURCE_INDEX[POSE_KEYS[i]];
+      const p = lm[srcIdx];
+      if (p) {
+        pose[i * 3 + 0] = p.x;
+        pose[i * 3 + 1] = p.y;
+        pose[i * 3 + 2] = p.z;
+      }
+    }
+  }
+
+  postTrack({ type: 'TRACK', blendshapes, headMatrix, pose, ts });
 }
 
 function post(msg: OutboundMsg): void {
@@ -205,10 +272,13 @@ function post(msg: OutboundMsg): void {
 }
 
 function postTrack(msg: Extract<OutboundMsg, { type: 'TRACK' }>): void {
-  (self as DedicatedWorkerGlobalScope).postMessage(msg, [
-    msg.blendshapes.buffer,
-    msg.headMatrix.buffer,
-  ]);
+  const transfer: ArrayBuffer[] = [
+    msg.blendshapes.buffer as ArrayBuffer,
+    msg.headMatrix.buffer as ArrayBuffer,
+  ];
+  // pose は長さ 0 の場合 transfer しない (transfer は別バッファが必要)
+  if (msg.pose.byteLength > 0) transfer.push(msg.pose.buffer as ArrayBuffer);
+  (self as DedicatedWorkerGlobalScope).postMessage(msg, transfer);
 }
 
 function stringifyError(e: unknown): string {

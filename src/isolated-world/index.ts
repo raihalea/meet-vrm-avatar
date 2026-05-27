@@ -30,10 +30,16 @@ tracker.setHandler((frame) => {
     type: 'TRACK',
     blendshapes: frame.blendshapes,
     headMatrix: frame.headMatrix,
+    pose: frame.pose,
     ts: frame.ts,
   };
+  const transfer: ArrayBuffer[] = [
+    frame.blendshapes.buffer as ArrayBuffer,
+    frame.headMatrix.buffer as ArrayBuffer,
+  ];
+  if (frame.pose.byteLength > 0) transfer.push(frame.pose.buffer as ArrayBuffer);
   try {
-    mainPort.postMessage(msg, [frame.blendshapes.buffer, frame.headMatrix.buffer]);
+    mainPort.postMessage(msg, transfer);
   } catch (e) {
     console.warn('[MVA/iso] TRACK post failed', e);
   }

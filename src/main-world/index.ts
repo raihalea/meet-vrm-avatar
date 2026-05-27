@@ -101,11 +101,14 @@ function onPortMessage(ev: MessageEvent<IsoToMain>): void {
           .slice(0, 3)
           .map(({ v, i }) => `${i}:${v.toFixed(2)}`)
           .join(' ');
-        console.debug(`[MVA/main] TRACK #${trackCount} (top: ${top})`);
+        console.debug(
+          `[MVA/main] TRACK #${trackCount} (top: ${top}) poseLen=${msg.pose.length}`,
+        );
       }
       renderer.pushTracking({
         blendshapes: msg.blendshapes,
         headMatrix: msg.headMatrix,
+        pose: msg.pose,
         ts: msg.ts,
       });
       break;

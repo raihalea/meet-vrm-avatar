@@ -8,6 +8,7 @@ export function assetUrl(relativePath: string): string {
 export const RESOURCE_PATHS = {
   wasmRoot: 'mediapipe/wasm',
   faceLandmarker: 'mediapipe/face_landmarker.task',
+  poseLandmarker: 'mediapipe/pose_landmarker_lite.task',
   defaultVrm: 'avatars/default.vrm',
 } as const;
 

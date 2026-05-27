@@ -12,9 +12,54 @@ export interface PortHandshake {
 /** ISOLATED → MAIN (private MessagePort 経由) */
 export type IsoToMain =
   | { type: 'INIT'; vrmBuffer: ArrayBuffer; settings: Settings }
-  | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number }
+  | {
+      type: 'TRACK';
+      blendshapes: Float32Array;
+      headMatrix: Float32Array;
+      /**
+       * pose landmark (任意): MediaPipe PoseLandmarker の主要関節を
+       * Float32Array(N*3) (x,y,z 連続) で詰めたもの。順序は POSE_INDEX 参照。
+       * 検出できなかったフレームでは長さ 0 を送る。
+       */
+      pose: Float32Array;
+      ts: number;
+    }
   | { type: 'SETTINGS'; settings: Settings }
   | { type: 'ERROR'; message: string };
+
+/**
+ * pose Float32Array に詰める関節のインデックス順序。
+ * MediaPipe PoseLandmarker の 33 ランドマークから上半身の主要点だけ抽出する。
+ * (記録順 = この配列の順)
+ */
+export const POSE_KEYS = [
+  'leftShoulder', // 11
+  'rightShoulder', // 12
+  'leftElbow', // 13
+  'rightElbow', // 14
+  'leftWrist', // 15
+  'rightWrist', // 16
+  'leftPinky', // 17 — 手のひら向き推定用
+  'rightPinky', // 18
+  'leftIndex', // 19
+  'rightIndex', // 20
+] as const;
+
+/** MediaPipe PoseLandmarker の 33 ランドマークでの index */
+export const POSE_SOURCE_INDEX: Record<(typeof POSE_KEYS)[number], number> = {
+  leftShoulder: 11,
+  rightShoulder: 12,
+  leftElbow: 13,
+  rightElbow: 14,
+  leftWrist: 15,
+  rightWrist: 16,
+  leftPinky: 17,
+  rightPinky: 18,
+  leftIndex: 19,
+  rightIndex: 20,
+};
+
+export type PoseKey = (typeof POSE_KEYS)[number];
 
 /** MAIN → ISOLATED (private MessagePort 経由) */
 export type MainToIso =

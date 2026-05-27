@@ -6,6 +6,7 @@ import { assetUrl, RESOURCE_PATHS } from './resources.js';
 export interface TrackingFrameEvent {
   blendshapes: Float32Array;
   headMatrix: Float32Array;
+  pose: Float32Array;
   ts: number;
 }
 
@@ -20,7 +21,13 @@ interface StartOptions {
 type WorkerOut =
   | { type: 'READY' }
   | { type: 'ERROR'; message: string }
-  | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number };
+  | {
+      type: 'TRACK';
+      blendshapes: Float32Array;
+      headMatrix: Float32Array;
+      pose: Float32Array;
+      ts: number;
+    };
 
 const WORKER_SRC_URL = chrome.runtime.getURL('worker/face-worker.js');
 
@@ -88,6 +95,7 @@ export class FaceTracker {
       type: 'INIT',
       wasmRoot: assetUrl(RESOURCE_PATHS.wasmRoot),
       modelPath: assetUrl(RESOURCE_PATHS.faceLandmarker),
+      poseModelPath: assetUrl(RESOURCE_PATHS.poseLandmarker),
     });
     console.debug('[MVA/iso] worker INIT posted');
     return this.workerReady;
@@ -207,6 +215,7 @@ export class FaceTracker {
         this.handler?.({
           blendshapes: msg.blendshapes,
           headMatrix: msg.headMatrix,
+          pose: msg.pose,
           ts: msg.ts,
         });
         break;
