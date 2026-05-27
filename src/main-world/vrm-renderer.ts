@@ -372,10 +372,13 @@ export class VrmRenderer {
     const humanoid = this.vrm.humanoid;
     if (!humanoid) return;
 
-    // MediaPipe の left/right はユーザーの解剖学的左右
-    const shoulder = this.getPoseVec(`${side}Shoulder` as PoseKey);
-    const elbow = this.getPoseVec(`${side}Elbow` as PoseKey);
-    const wrist = this.getPoseVec(`${side}Wrist` as PoseKey);
+    // 自撮り鏡像で映るカメラ前提のため、MediaPipe の解剖学左右と VRM の左右を
+    // 入れ替えてマップする (ユーザーが右手を挙げたとき、アバターも「自分から見た右」
+    // = アバターの解剖学左、を動かす)。
+    const poseSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+    const shoulder = this.getPoseVec(`${poseSide}Shoulder` as PoseKey);
+    const elbow = this.getPoseVec(`${poseSide}Elbow` as PoseKey);
+    const wrist = this.getPoseVec(`${poseSide}Wrist` as PoseKey);
     if (!shoulder || !elbow || !wrist) return;
 
     const upperArm = humanoid.getNormalizedBoneNode(`${side}UpperArm`);
@@ -433,6 +436,17 @@ export class VrmRenderer {
     } else {
       this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - armA);
     }
-    lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
+
+    // 手のひらと甲を入れ替える: lowerArm の長さ方向 (= lowerDefaultDir) まわり
+    // 180°ひねりを最終回転に乗せる。これで肘から先全体がねじれ、メッシュも
+    // 裏返らないので消えない。
+    const wristTwist = new THREE.Quaternion().setFromAxisAngle(
+      lowerDefaultDir,
+      Math.PI,
+    );
+    const finalLowerQuat = this.smoothedArmQuats[lowerKey].clone().multiply(wristTwist);
+    lowerArm.quaternion.copy(finalLowerQuat);
+
+    if (hand) hand.quaternion.identity();
   }
 }
