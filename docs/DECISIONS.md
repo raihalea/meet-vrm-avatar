@@ -102,8 +102,44 @@
 - **理由**: Meet 側の `<iframe>` 再生成や ISOLATED 側の再注入で複数回
   ハンドシェイクが発生した際に最新のチャネルを正とする。
 
-## D11. アバター候補のリスト化
+## D11. MediaPipe を Web Worker で動かす (重要、実機検証で発覚)
+
+- **症状**: ISOLATED world で `FaceLandmarker.createFromOptions` を呼ぶと
+  `Error: ModuleFactory not set.` で失敗する (Meet 上のみ)。
+- **原因**: MediaPipe Tasks Vision の wasm loader 関数 `ta()` は、メインスレッド
+  (= Worker 以外) では `document.createElement('script')` + `appendChild` で
+  loader JS を DOM に注入する実装になっている (vision_bundle.mjs:630)。
+  この方式は spec §2.1.3 で名指しで「使えない」と警告されている通り、
+  挿入された `<script>` はページスクリプト扱いで Meet の `script-src` CSP に
+  ブロックされる。結果として `self.ModuleFactory` がセットされず、後続の
+  `await ta(e); if (!self.ModuleFactory) throw Error("ModuleFactory not set.")`
+  で失敗する。
+- **解決**: MediaPipe を `dist/worker/face-worker.js` という Web Worker で実行する。
+  Worker は ISOLATED world から `new Worker(chrome.runtime.getURL(...))` で
+  拡張 origin で起動し、`importScripts(...)` が使える環境のため
+  `ta()` の Worker ブランチが走り、loader JS の DOM 注入を回避できる。
+- **データフロー** (spec §2.2 から変更):
+  - ISOLATED world: 実カメラを取得 → `<video>` に流し、各フレームを
+    `OffscreenCanvas` で `ImageBitmap` 化 → Worker に transfer
+  - Worker: 受け取った `ImageBitmap` を `faceLandmarker.detectForVideo(bitmap, ts)`
+    に渡し、結果を transfer で返す
+  - ISOLATED world: 結果を MAIN world のレンダラに transfer 中継
+- **backpressure**: Worker への in-flight 上限を 2 にして
+  `requestAnimationFrame` ループでフレームスキップする。
+- **manifest**: `web_accessible_resources` に `worker/*` を追加して、
+  Worker URL を ISOLATED world 側からアクセス可能にする。
+
+## D12. アバター候補のリスト化
 
 - popup の `<select>` には `default` のみ。複数アバターを同梱した場合の
   リスト供給は service worker から `GET_AVATARS` 取得に拡張可能だが、
   v1 では未実装。
+
+## D11.1. (補足) どうして OffscreenCanvas を Worker に送らないのか
+
+- HTMLVideoElement → ImageBitmap は ISOLATED world で生成し、`transfer` で
+  Worker に渡す。OffscreenCanvas そのものを Worker に渡す方式 (`transferControlToOffscreen`)
+  もあるが、video 要素は Worker からは触れないため、frame の供給を
+  どこかで「video → bitmap」変換する必要がある。
+- 現状はその変換を ISOLATED 側で済ませている。これにより Worker は
+  純粋に推論だけを行う。

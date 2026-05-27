@@ -1,0 +1,115 @@
+// MediaPipe Tasks Vision を Web Worker 内で実行する。
+// 理由: MediaPipe の wasm loader は document.createElement('script') で
+// loader JS を DOM に挿入するため、Meet の厳しい CSP (script-src) に
+// ブロックされる (spec §2.1.3 で指摘された罠そのもの)。
+// Worker 内では importScripts が使えるため、loader はそちら経路で動く。
+import {
+  FaceLandmarker,
+  FilesetResolver,
+  type FaceLandmarkerResult,
+} from '@mediapipe/tasks-vision';
+import { BLENDSHAPE_INDEX, BLENDSHAPE_NAMES } from '../shared/protocol.js';
+
+type InboundMsg =
+  | { type: 'INIT'; wasmRoot: string; modelPath: string }
+  | { type: 'FRAME'; bitmap: ImageBitmap; ts: number };
+
+type OutboundMsg =
+  | { type: 'READY' }
+  | { type: 'ERROR'; message: string }
+  | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number };
+
+let faceLandmarker: FaceLandmarker | null = null;
+let lastTs = 0;
+
+self.addEventListener('message', (ev: MessageEvent<InboundMsg>) => {
+  const msg = ev.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'INIT') {
+    void handleInit(msg.wasmRoot, msg.modelPath);
+  } else if (msg.type === 'FRAME') {
+    handleFrame(msg.bitmap, msg.ts);
+  }
+});
+
+async function handleInit(wasmRoot: string, modelPath: string): Promise<void> {
+  try {
+    const fileset = await FilesetResolver.forVisionTasks(wasmRoot);
+    faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: modelPath,
+        delegate: 'GPU',
+      },
+      runningMode: 'VIDEO',
+      numFaces: 1,
+      outputFaceBlendshapes: true,
+      outputFacialTransformationMatrixes: true,
+    });
+    post({ type: 'READY' });
+  } catch (e) {
+    post({ type: 'ERROR', message: stringifyError(e) });
+  }
+}
+
+function handleFrame(bitmap: ImageBitmap, ts: number): void {
+  if (!faceLandmarker) {
+    bitmap.close();
+    return;
+  }
+  // MediaPipe は ts の単調増加を要求
+  if (ts <= lastTs) ts = lastTs + 1;
+  lastTs = ts;
+
+  let result: FaceLandmarkerResult | null = null;
+  try {
+    result = faceLandmarker.detectForVideo(bitmap, ts);
+  } catch (e) {
+    post({ type: 'ERROR', message: `detectForVideo: ${stringifyError(e)}` });
+    return;
+  } finally {
+    bitmap.close();
+  }
+  if (!result) return;
+
+  const blendshapes = new Float32Array(BLENDSHAPE_NAMES.length);
+  const bsList = result.faceBlendshapes;
+  if (bsList && bsList.length > 0) {
+    for (const c of bsList[0].categories) {
+      const idx = BLENDSHAPE_INDEX[c.categoryName];
+      if (idx !== undefined) blendshapes[idx] = c.score;
+    }
+  }
+  const headMatrix = new Float32Array(16);
+  const matList = result.facialTransformationMatrixes;
+  if (matList && matList.length > 0) {
+    const src = matList[0].data;
+    for (let i = 0; i < 16 && i < src.length; i++) headMatrix[i] = src[i];
+  } else {
+    headMatrix[0] = 1;
+    headMatrix[5] = 1;
+    headMatrix[10] = 1;
+    headMatrix[15] = 1;
+  }
+
+  postTrack({ type: 'TRACK', blendshapes, headMatrix, ts });
+}
+
+function post(msg: OutboundMsg): void {
+  (self as DedicatedWorkerGlobalScope).postMessage(msg);
+}
+
+function postTrack(msg: Extract<OutboundMsg, { type: 'TRACK' }>): void {
+  (self as DedicatedWorkerGlobalScope).postMessage(msg, [
+    msg.blendshapes.buffer,
+    msg.headMatrix.buffer,
+  ]);
+}
+
+function stringifyError(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}

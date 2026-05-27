@@ -1,10 +1,6 @@
-// 実カメラ取得 + MediaPipe FaceLandmarker 推論ループ (spec §5.2.3)
-import {
-  FaceLandmarker,
-  FilesetResolver,
-  type FaceLandmarkerResult,
-} from '@mediapipe/tasks-vision';
-import { BLENDSHAPE_INDEX, BLENDSHAPE_NAMES } from '../shared/protocol.js';
+// 実カメラ取得 + Web Worker (MediaPipe) で推論 (spec §5.2.3)
+// CSP 制約のため MediaPipe はメインスレッドでは動かせない → Worker に逃がす。
+// 各 frame を ImageBitmap として Worker に transfer 送信し、結果を受け取る。
 import { assetUrl, RESOURCE_PATHS } from './resources.js';
 
 export interface TrackingFrameEvent {
@@ -21,38 +17,56 @@ interface StartOptions {
   fps: number;
 }
 
+type WorkerOut =
+  | { type: 'READY' }
+  | { type: 'ERROR'; message: string }
+  | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number };
+
+const WORKER_URL = chrome.runtime.getURL('worker/face-worker.js');
+
 export class FaceTracker {
-  private faceLandmarker: FaceLandmarker | null = null;
+  private worker: Worker | null = null;
+  private workerReady: Promise<void> | null = null;
+  private resolveReady: (() => void) | null = null;
+  private rejectReady: ((e: Error) => void) | null = null;
+
   private video: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
+  private offscreen: OffscreenCanvas | null = null;
+  private offCtx: OffscreenCanvasRenderingContext2D | null = null;
+
   private rafId: number | null = null;
   private running = false;
   private handler: TrackingHandler | null = null;
-  private lastTsMs = 0;
-  private initPromise: Promise<void> | null = null;
+  private framesInFlight = 0;
+  private readonly MAX_IN_FLIGHT = 2;
 
   setHandler(h: TrackingHandler): void {
     this.handler = h;
   }
 
   async init(): Promise<void> {
-    if (this.initPromise) return this.initPromise;
-    this.initPromise = (async () => {
-      const filesetUrl = assetUrl(RESOURCE_PATHS.wasmRoot);
-      const fileset = await FilesetResolver.forVisionTasks(filesetUrl);
-      this.faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetPath: assetUrl(RESOURCE_PATHS.faceLandmarker),
-          delegate: 'GPU',
-        },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: true,
-      });
-      console.debug('[MVA/iso] FaceLandmarker initialized');
-    })();
-    return this.initPromise;
+    if (this.workerReady) return this.workerReady;
+    this.workerReady = new Promise<void>((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+
+    // classic Worker (ESM ではなく) で起動 — importScripts が必要なため
+    this.worker = new Worker(WORKER_URL);
+    this.worker.addEventListener('message', this.onWorkerMessage);
+    this.worker.addEventListener('error', (e) => {
+      console.error('[MVA/iso] worker error', e);
+      this.rejectReady?.(new Error(`worker error: ${e.message || 'unknown'}`));
+    });
+
+    this.worker.postMessage({
+      type: 'INIT',
+      wasmRoot: assetUrl(RESOURCE_PATHS.wasmRoot),
+      modelPath: assetUrl(RESOURCE_PATHS.faceLandmarker),
+    });
+    console.debug('[MVA/iso] worker INIT posted');
+    return this.workerReady;
   }
 
   async start(opts: StartOptions): Promise<void> {
@@ -82,6 +96,14 @@ export class FaceTracker {
     });
     this.video = video;
 
+    // 入力サイズに合わせて OffscreenCanvas を準備
+    // (video のメタデータ確定を待つ)
+    await waitForVideoMetadata(video);
+    const w = video.videoWidth || opts.width;
+    const h = video.videoHeight || opts.height;
+    this.offscreen = new OffscreenCanvas(w, h);
+    this.offCtx = this.offscreen.getContext('2d');
+
     this.running = true;
     this.loop();
     console.debug('[MVA/iso] tracker started');
@@ -101,15 +123,20 @@ export class FaceTracker {
       this.video.srcObject = null;
       this.video = null;
     }
+    this.offscreen = null;
+    this.offCtx = null;
+    this.framesInFlight = 0;
     console.debug('[MVA/iso] tracker stopped');
   }
 
   dispose(): void {
     this.stop();
-    if (this.faceLandmarker) {
-      this.faceLandmarker.close?.();
-      this.faceLandmarker = null;
+    if (this.worker) {
+      this.worker.removeEventListener('message', this.onWorkerMessage);
+      this.worker.terminate();
+      this.worker = null;
     }
+    this.workerReady = null;
   }
 
   private loop = (): void => {
@@ -117,50 +144,72 @@ export class FaceTracker {
     this.rafId = requestAnimationFrame(this.loop);
 
     const video = this.video;
-    const lm = this.faceLandmarker;
-    if (!video || !lm) return;
-    if (video.readyState < 2) return; // HAVE_CURRENT_DATA 未満は skip
+    const ctx = this.offCtx;
+    const off = this.offscreen;
+    if (!video || !ctx || !off || !this.worker) return;
+    if (video.readyState < 2) return;
+    if (this.framesInFlight >= this.MAX_IN_FLIGHT) return; // backpressure
 
-    const tsMs = performance.now();
-    if (tsMs <= this.lastTsMs) return;
-    this.lastTsMs = tsMs;
-
-    let result: FaceLandmarkerResult;
+    // video を OffscreenCanvas に描画して ImageBitmap として取り出す
     try {
-      result = lm.detectForVideo(video, tsMs);
+      ctx.drawImage(video, 0, 0, off.width, off.height);
     } catch (e) {
-      console.warn('[MVA/iso] detectForVideo failed', e);
+      // タブが背景の時など稀に失敗する
+      console.warn('[MVA/iso] drawImage failed', e);
       return;
     }
+    const bitmap = off.transferToImageBitmap();
+    const ts = performance.now();
+    this.framesInFlight++;
+    try {
+      this.worker.postMessage({ type: 'FRAME', bitmap, ts }, [bitmap]);
+    } catch (e) {
+      this.framesInFlight--;
+      console.warn('[MVA/iso] worker postMessage failed', e);
+      bitmap.close();
+    }
+  };
 
-    if (!this.handler) return;
-    const frame = packResult(result, tsMs);
-    if (frame) this.handler(frame);
+  private onWorkerMessage = (ev: MessageEvent<WorkerOut>): void => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'READY':
+        console.debug('[MVA/iso] worker READY');
+        this.resolveReady?.();
+        break;
+      case 'TRACK':
+        this.framesInFlight = Math.max(0, this.framesInFlight - 1);
+        this.handler?.({
+          blendshapes: msg.blendshapes,
+          headMatrix: msg.headMatrix,
+          ts: msg.ts,
+        });
+        break;
+      case 'ERROR':
+        console.error('[MVA/iso] worker reported error:', msg.message);
+        // INIT 失敗なら ready を reject
+        if (this.rejectReady) {
+          this.rejectReady(new Error(msg.message));
+          this.rejectReady = null;
+          this.resolveReady = null;
+        }
+        // FRAME のエラーは framesInFlight をリセットしておく
+        this.framesInFlight = Math.max(0, this.framesInFlight - 1);
+        break;
+      default:
+        console.debug('[MVA/iso] unknown worker msg', msg);
+    }
   };
 }
 
-function packResult(result: FaceLandmarkerResult, ts: number): TrackingFrameEvent | null {
-  const blendshapesOut = new Float32Array(BLENDSHAPE_NAMES.length);
-  const bsList = result.faceBlendshapes;
-  if (bsList && bsList.length > 0) {
-    for (const c of bsList[0].categories) {
-      const idx = BLENDSHAPE_INDEX[c.categoryName];
-      if (idx !== undefined) {
-        blendshapesOut[idx] = c.score;
-      }
-    }
-  }
-  const headMatrixOut = new Float32Array(16);
-  const matList = result.facialTransformationMatrixes;
-  if (matList && matList.length > 0) {
-    const src = matList[0].data;
-    for (let i = 0; i < 16 && i < src.length; i++) headMatrixOut[i] = src[i];
-  } else {
-    // 単位行列
-    headMatrixOut[0] = 1;
-    headMatrixOut[5] = 1;
-    headMatrixOut[10] = 1;
-    headMatrixOut[15] = 1;
-  }
-  return { blendshapes: blendshapesOut, headMatrix: headMatrixOut, ts };
+function waitForVideoMetadata(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 1 && video.videoWidth > 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onMeta = (): void => {
+      video.removeEventListener('loadedmetadata', onMeta);
+      resolve();
+    };
+    video.addEventListener('loadedmetadata', onMeta);
+  });
 }

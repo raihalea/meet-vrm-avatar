@@ -34,6 +34,12 @@ const ENTRIES = [
     out: path.join(DIST, 'popup', 'popup.js'),
     format: 'iife',
   },
+  {
+    // MediaPipe を動かす Web Worker (CSP 回避のため必須、spec §2.1.3)
+    in: path.join(SRC, 'worker', 'face-worker.ts'),
+    out: path.join(DIST, 'worker', 'face-worker.js'),
+    format: 'iife',
+  },
 ];
 
 async function copyStaticAssets() {
