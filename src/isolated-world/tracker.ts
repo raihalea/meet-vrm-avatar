@@ -91,12 +91,14 @@ export class FaceTracker {
       this.rejectReady?.(new Error(`worker error: ${e.message || 'unknown'}`));
     });
 
-    this.worker.postMessage({
-      type: 'INIT',
+    const initMsg = {
+      type: 'INIT' as const,
       wasmRoot: assetUrl(RESOURCE_PATHS.wasmRoot),
       modelPath: assetUrl(RESOURCE_PATHS.faceLandmarker),
       poseModelPath: assetUrl(RESOURCE_PATHS.poseLandmarker),
-    });
+    };
+    console.warn('[MVA/iso] sending INIT to worker:', initMsg);
+    this.worker.postMessage(initMsg);
     console.debug('[MVA/iso] worker INIT posted');
     return this.workerReady;
   }

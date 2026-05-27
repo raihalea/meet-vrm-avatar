@@ -159,7 +159,14 @@ async function handleInit(
   poseModelPath: string,
 ): Promise<void> {
   try {
-    console.warn('[MVA/worker] handleInit wasmRoot=', wasmRoot);
+    console.warn(
+      '[MVA/worker] handleInit wasmRoot=',
+      wasmRoot,
+      'modelPath=',
+      modelPath,
+      'poseModelPath=',
+      poseModelPath,
+    );
     const fileset = await FilesetResolver.forVisionTasks(wasmRoot);
     console.warn('[MVA/worker] fileset ready', fileset);
     faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
