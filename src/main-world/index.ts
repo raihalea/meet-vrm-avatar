@@ -23,6 +23,9 @@ const renderer = new VrmRenderer();
 let passthroughStream: MediaStream | null = null;
 let passthroughVideoEl: HTMLVideoElement | null = null;
 
+// デバッグ: TRACK 受信数 (最初の数回だけログを出す)
+let trackCount = 0;
+
 // INIT(VRMバッファ受領)完了を待つ Promise
 let resolveReady: () => void;
 let rejectReady: (e: unknown) => void;
@@ -89,6 +92,17 @@ function onPortMessage(ev: MessageEvent<IsoToMain>): void {
       });
       break;
     case 'TRACK':
+      trackCount++;
+      if (trackCount <= 3 || trackCount % 300 === 0) {
+        const bs = msg.blendshapes;
+        const top = [...bs]
+          .map((v, i) => ({ v, i }))
+          .sort((a, b) => b.v - a.v)
+          .slice(0, 3)
+          .map(({ v, i }) => `${i}:${v.toFixed(2)}`)
+          .join(' ');
+        console.debug(`[MVA/main] TRACK #${trackCount} (top: ${top})`);
+      }
       renderer.pushTracking({
         blendshapes: msg.blendshapes,
         headMatrix: msg.headMatrix,

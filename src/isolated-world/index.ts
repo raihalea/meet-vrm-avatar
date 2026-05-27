@@ -86,6 +86,7 @@ function onMainMessage(ev: MessageEvent<MainToIso>): void {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.type) {
     case 'START':
+      console.debug('[MVA/iso] START received', msg.constraints);
       void tracker.start(msg.constraints).catch((e) => {
         console.error('[MVA/iso] tracker.start failed', e);
         sendError(`tracker start failed: ${stringifyError(e)}`);

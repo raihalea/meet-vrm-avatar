@@ -112,8 +112,9 @@ export class VrmRenderer {
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     VRMUtils.combineSkeletons(gltf.scene);
 
-    // 旧 VRM 0.x は Z+ 方向が後ろなので 180° 回す
-    vrm.scene.rotation.y = Math.PI;
+    // VRM 0.x のときだけ 180° 回して 1.0 と同じ向き (-Z 前) に揃える
+    // 1.0 は何もしない (固定の Math.PI を入れると後ろを向く)
+    VRMUtils.rotateVRM0(vrm);
 
     if (this.vrm) {
       this.scene.remove(this.vrm.scene);
@@ -122,6 +123,9 @@ export class VrmRenderer {
     this.vrm = vrm;
     this.expressionAdapter = new VrmExpressionAdapter(vrm);
     this.scene.add(vrm.scene);
+
+    const metaVersion = (vrm.meta as { metaVersion?: string } | undefined)?.metaVersion ?? '0.x';
+    console.debug('[MVA/main] VRM loaded — metaVersion:', metaVersion);
   }
 
   ensureStarted(size: RendererSize): void {
