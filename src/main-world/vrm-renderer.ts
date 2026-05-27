@@ -361,10 +361,12 @@ export class VrmRenderer {
     const x = this.latest.pose[base + 0];
     const y = this.latest.pose[base + 1];
     const z = this.latest.pose[base + 2];
-    // 画像 y (上=0,下=1) → world Y (上=+1,下=-1) に揃える。
-    // bone のデフォルト方向は applyArmIK 側で実物から取得するため、
-    // ここでは「画像 y が小さいときに world +Y (上)」になる素直なマッピング。
-    return new THREE.Vector3((x - 0.5) * 2, -(y - 0.5) * 2, z);
+    // x は鏡像化: ユーザーが自分のカメラ前で右手を挙げると画像内では左側に
+    // 映る (getUserMedia は鏡像なし)。VRM 側で「ユーザー視点の右」と
+    // 「アバターの右」を一致させるため、x を反転して mirror を作る。
+    // 同時に applyArmIK 側で left/right マッピングも反転する (2 段反転)。
+    // y: 画像 (上=0,下=1) → world Y (上=+1,下=-1)。
+    return new THREE.Vector3(-(x - 0.5) * 2, -(y - 0.5) * 2, z);
   }
 
   private applyArmIK(side: 'left' | 'right'): void {
