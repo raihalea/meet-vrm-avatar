@@ -135,6 +135,24 @@
   リスト供給は service worker から `GET_AVATARS` 取得に拡張可能だが、
   v1 では未実装。
 
+## D11.5. Worker は Blob URL 経由で起動 (cross-origin SecurityError 回避)
+
+- **症状**: `new Worker(chrome.runtime.getURL('worker/face-worker.js'))` で
+  `SecurityError: Failed to construct 'Worker': Script at 'chrome-extension://...'
+  cannot be accessed from origin 'https://meet.google.com'.` が発生。
+- **原因**: ISOLATED world は拡張のセキュリティコンテキストで動くが、
+  そこから `new Worker(url)` するときの「起動 origin」はページの origin
+  (`meet.google.com`) として判定される。`chrome-extension://` の Worker は
+  cross-origin 扱いでブロックされる。
+- **解決**: Worker スクリプトを ISOLATED から `fetch` (拡張 origin で許可される)
+  → `Blob` → `URL.createObjectURL` で blob URL を作り、それを `new Worker(blobUrl)`
+  に渡す。Blob URL は同一 origin として扱われるため SecurityError を回避できる。
+- **Worker 内側**: blob origin から `importScripts('chrome-extension://...')` は
+  web_accessible_resources に `worker/*` を含めているため許可される。これにより
+  MediaPipe Tasks Vision の wasm loader (`importScripts` 経路) が正常に動作する。
+- **トレードオフ**: Worker 起動が初回 fetch 分だけ遅くなる (200KB 程度)。
+  Blob URL は 60 秒後に `revokeObjectURL` してリーク防止。
+
 ## D11.1. (補足) どうして OffscreenCanvas を Worker に送らないのか
 
 - HTMLVideoElement → ImageBitmap は ISOLATED world で生成し、`transfer` で

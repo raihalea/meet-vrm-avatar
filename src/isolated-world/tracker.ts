@@ -22,7 +22,26 @@ type WorkerOut =
   | { type: 'ERROR'; message: string }
   | { type: 'TRACK'; blendshapes: Float32Array; headMatrix: Float32Array; ts: number };
 
-const WORKER_URL = chrome.runtime.getURL('worker/face-worker.js');
+const WORKER_SRC_URL = chrome.runtime.getURL('worker/face-worker.js');
+
+/**
+ * Worker を chrome-extension:// URL で直接起動すると、ISOLATED world でも
+ * 「ページ origin (meet.google.com) から cross-origin リソースを Worker として
+ * 起動しようとした」と扱われ SecurityError になる。
+ * → スクリプトを fetch して Blob URL を経由すれば同一 origin として起動でき、
+ *   Worker 内からは web_accessible_resources の chrome-extension:// に
+ *   importScripts できる (MediaPipe の wasm loader が必要とする)。
+ */
+async function createWorkerFromExtensionScript(srcUrl: string): Promise<Worker> {
+  const res = await fetch(srcUrl);
+  if (!res.ok) throw new Error(`worker fetch ${srcUrl} -> ${res.status}`);
+  const code = await res.text();
+  const blob = new Blob([code], { type: 'application/javascript' });
+  const blobUrl = URL.createObjectURL(blob);
+  // 念のため少し後で revoke (Worker が読み始めた後)
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  return new Worker(blobUrl);
+}
 
 export class FaceTracker {
   private worker: Worker | null = null;
@@ -52,8 +71,13 @@ export class FaceTracker {
       this.rejectReady = reject;
     });
 
-    // classic Worker (ESM ではなく) で起動 — importScripts が必要なため
-    this.worker = new Worker(WORKER_URL);
+    try {
+      // Blob URL 経由で Worker 起動 (cross-origin SecurityError 回避)
+      this.worker = await createWorkerFromExtensionScript(WORKER_SRC_URL);
+    } catch (e) {
+      this.rejectReady?.(e instanceof Error ? e : new Error(String(e)));
+      throw e;
+    }
     this.worker.addEventListener('message', this.onWorkerMessage);
     this.worker.addEventListener('error', (e) => {
       console.error('[MVA/iso] worker error', e);
