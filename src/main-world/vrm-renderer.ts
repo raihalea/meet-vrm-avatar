@@ -361,12 +361,19 @@ export class VrmRenderer {
     const x = this.latest.pose[base + 0];
     const y = this.latest.pose[base + 1];
     const z = this.latest.pose[base + 2];
-    // x は鏡像化: ユーザーが自分のカメラ前で右手を挙げると画像内では左側に
-    // 映る (getUserMedia は鏡像なし)。VRM 側で「ユーザー視点の右」と
-    // 「アバターの右」を一致させるため、x を反転して mirror を作る。
-    // 同時に applyArmIK 側で left/right マッピングも反転する (2 段反転)。
-    // y: 画像 (上=0,下=1) → world Y (上=+1,下=-1)。
-    return new THREE.Vector3(-(x - 0.5) * 2, -(y - 0.5) * 2, z);
+    // x は鏡像化 (ユーザー右手とアバター右手を画面上の同じ側に合わせるため)、
+    // y は画像 (上=0,下=1) → world Y (上=+1,下=-1)。
+    const worldX = -(x - 0.5) * 2;
+    const worldY = -(y - 0.5) * 2;
+    // 「手を挙げると体の前に出す」自然な姿勢の補助:
+    // worldY が正 (= ランドマークが画面の上半分にあり、 腕を上げている状況) ほど、
+    // worldZ を負方向 (カメラ側 = 前) にオフセットする。
+    // 肩と肘で同じだけ加算しても upperDir 計算で打ち消されるが、肘の方が肩より
+    // 上に行くため lift 差分が残り、結果として「肘→上 + 前」になる。
+    const yLift = Math.max(0, worldY);
+    const FORWARD_LIFT = 0.5;
+    const worldZ = z - yLift * FORWARD_LIFT;
+    return new THREE.Vector3(worldX, worldY, worldZ);
   }
 
   private applyArmIK(side: 'left' | 'right'): void {
