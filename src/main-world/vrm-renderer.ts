@@ -359,10 +359,10 @@ export class VrmRenderer {
     const x = this.latest.pose[base + 0];
     const y = this.latest.pose[base + 1];
     const z = this.latest.pose[base + 2];
-    // 正規化画像座標を世界座標っぽいスケールに引き伸ばす。
-    // y は MediaPipe 画像座標 (上=0,下=1) で、VRM normalized bone の上下方向と
-    // 一致しているため符号反転 **しない** (実機テストで上下が逆になったため修正)。
-    return new THREE.Vector3((x - 0.5) * 2, (y - 0.5) * 2, z);
+    // 画像 y (上=0,下=1) → world Y (上=+1,下=-1) に揃える。
+    // bone のデフォルト方向は applyArmIK 側で実物から取得するため、
+    // ここでは「画像 y が小さいときに world +Y (上)」になる素直なマッピング。
+    return new THREE.Vector3((x - 0.5) * 2, -(y - 0.5) * 2, z);
   }
 
   private applyArmIK(side: 'left' | 'right'): void {
@@ -378,18 +378,25 @@ export class VrmRenderer {
 
     const upperArm = humanoid.getNormalizedBoneNode(`${side}UpperArm`);
     const lowerArm = humanoid.getNormalizedBoneNode(`${side}LowerArm`);
+    const hand = humanoid.getNormalizedBoneNode(`${side}Hand`);
     if (!upperArm || !lowerArm) return;
 
-    // VRM T-pose ではこの方向に腕が伸びている
-    const defaultDir =
-      side === 'left' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(-1, 0, 0);
+    // 「VRM normalized bone の rest pose で、子 bone がどの方向にあるか」を
+    // 子の local position から動的に取得 (決め打ちすると VRM 実装によりズレる)。
+    const upperDefaultDir = lowerArm.position.clone().normalize();
+    const lowerDefaultDir = hand
+      ? hand.position.clone().normalize()
+      : upperDefaultDir.clone();
 
     // 肩 → 肘の方向
     const upperDir = elbow.clone().sub(shoulder);
     if (upperDir.lengthSq() < 1e-6) return;
     upperDir.normalize();
 
-    const upperLocalQuat = new THREE.Quaternion().setFromUnitVectors(defaultDir, upperDir);
+    const upperLocalQuat = new THREE.Quaternion().setFromUnitVectors(
+      upperDefaultDir,
+      upperDir,
+    );
 
     // 腕は MediaPipe Pose Lite の精度限界で揺れやすいため、表情用 smoothing より
     // 強めの保持率を使う。slider 0 → 0.85, 0.4 → 0.91, 0.9 → 0.985 など、
@@ -412,7 +419,10 @@ export class VrmRenderer {
     upperArm.updateMatrixWorld(true);
     const upperWorldQuat = new THREE.Quaternion();
     upperArm.getWorldQuaternion(upperWorldQuat);
-    const lowerWorldQuat = new THREE.Quaternion().setFromUnitVectors(defaultDir, lowerDir);
+    const lowerWorldQuat = new THREE.Quaternion().setFromUnitVectors(
+      lowerDefaultDir,
+      lowerDir,
+    );
     const lowerLocalQuat = upperWorldQuat.clone().invert().multiply(lowerWorldQuat);
 
     const lowerKey = `${side}Lower`;
