@@ -421,8 +421,12 @@ export class VrmRenderer {
     }
     lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
 
-    // 手の向きはまだ追跡せず identity (デフォルト姿勢のまま)。
-    // 反転オフセットは VRM モデルの hand 骨格と相性次第なので、
-    // 実機テスト結果を見て軸/角度を確定する。
+    // 手のひらが外側 (カメラと反対側) を向くデフォルト状態を、内側 (カメラ側) に
+    // 反転させる。hand のローカル Z 軸が「手のひらに垂直」となるため、Z 軸まわり
+    // 180° 回すと手のひら裏表が入れ替わる。
+    const hand = humanoid.getNormalizedBoneNode(`${side}Hand`);
+    if (hand) {
+      hand.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+    }
   }
 }
