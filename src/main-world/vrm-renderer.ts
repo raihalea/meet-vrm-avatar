@@ -113,8 +113,29 @@ export class VrmRenderer {
     VRMUtils.combineSkeletons(gltf.scene);
 
     // VRM 0.x のときだけ 180° 回して 1.0 と同じ向き (-Z 前) に揃える
-    // 1.0 は何もしない (固定の Math.PI を入れると後ろを向く)
     VRMUtils.rotateVRM0(vrm);
+
+    // 髪などの半透明マテリアルが Meet 側にクロマキー透過として送られないよう、
+    // canvas にアルファを書き出さない (alpha:false) と組み合わせ、
+    // マテリアル側の transparent も解除して alphaTest 経路で描く。
+    vrm.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const mat of mats) {
+        const m = mat as THREE.Material & {
+          transparent?: boolean;
+          alphaTest?: number;
+          depthWrite?: boolean;
+        };
+        if (m.transparent) {
+          m.transparent = false;
+          // 元の alphaTest が 0 (= blend モード) のときは 0.5 を入れて cutoff にする
+          if (!m.alphaTest || m.alphaTest <= 0) m.alphaTest = 0.5;
+          m.depthWrite = true;
+          m.needsUpdate = true;
+        }
+      }
+    });
 
     if (this.vrm) {
       this.scene.remove(this.vrm.scene);
@@ -173,11 +194,16 @@ export class VrmRenderer {
         this.renderer = new THREE.WebGLRenderer({
           canvas: this.canvas,
           antialias: true,
+          // alpha チャネルを書き出さない (Meet 側でクロマキー透過扱いされるのを防ぐ)
           alpha: false,
+          premultipliedAlpha: false,
           preserveDrawingBuffer: false,
         });
         this.renderer.setPixelRatio(1);
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+        // 念のため clear alpha を 1 に固定
+        this.renderer.setClearColor(this.bgColor, 1.0);
+        this.renderer.setClearAlpha(1.0);
       }
       if (this.size) {
         this.renderer.setSize(this.size.width, this.size.height, false);
