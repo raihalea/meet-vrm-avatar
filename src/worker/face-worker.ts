@@ -10,7 +10,8 @@
 // Blob URL に変換してから渡す」shim でラップする。
 // これにより MediaPipe 内部の wasm loader 取得 (ta()) が透過的に通る。
 (() => {
-  const origImportScripts = (self as DedicatedWorkerGlobalScope).importScripts.bind(self);
+  // bind せず call で渡す方が importScripts の内部実装で context 問題を起こしにくい
+  const origImportScripts = (self as DedicatedWorkerGlobalScope).importScripts;
   (self as { importScripts: (...urls: string[]) => void }).importScripts = (...urls) => {
     const fixed = urls.map((url) => {
       if (typeof url === 'string' && url.startsWith('chrome-extension://')) {
@@ -32,7 +33,8 @@
         if (xhr.status !== 200 && xhr.status !== 0) {
           throw new Error(`importScripts shim: ${url} -> ${xhr.status}`);
         }
-        const blob = new Blob([xhr.responseText], { type: 'application/javascript' });
+        // 'text/javascript' の方が importScripts の MIME 判定で確実に通る
+        const blob = new Blob([xhr.responseText], { type: 'text/javascript' });
         const blobUrl = URL.createObjectURL(blob);
         return blobUrl;
       }
@@ -45,14 +47,29 @@
       'Module =',
       typeof g.Module,
     );
-    const ret = origImportScripts(...fixed);
+    let ret: unknown;
+    try {
+      ret = origImportScripts.call(self, ...fixed);
+    } catch (e) {
+      console.error(
+        '[MVA/worker] origImportScripts threw:',
+        e,
+        'name=',
+        (e as Error)?.name,
+        'msg=',
+        (e as Error)?.message,
+        'isTypeError=',
+        e instanceof TypeError,
+      );
+      throw e;
+    }
     console.warn(
       '[MVA/worker] shim: after importScripts, ModuleFactory =',
       typeof g.ModuleFactory,
       'Module =',
       typeof g.Module,
     );
-    return ret;
+    return ret as void;
   };
   console.warn('[MVA/worker] importScripts shim installed');
 })();
