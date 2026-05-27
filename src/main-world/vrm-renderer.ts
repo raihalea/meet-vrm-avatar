@@ -34,8 +34,10 @@ function clamp(v: number, lo: number, hi: number): number {
 function extractHeadEulerFromMatrix(m: Float32Array): THREE.Euler {
   const mat = new THREE.Matrix4().fromArray(m);
   const euler = new THREE.Euler().setFromRotationMatrix(mat, 'YXZ');
+  // ピッチ (X軸: 上下) は実機テストで反転していたため符号反転を解除。
+  // ヨー (Y軸: 左右) は反転したまま (鏡像で「右を向く=アバターも右」になる)。
   return new THREE.Euler(
-    clamp(-euler.x, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
+    clamp(euler.x, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
     clamp(-euler.y, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
     clamp(euler.z, -CLAMP_HEAD_RAD, CLAMP_HEAD_RAD),
     'YXZ',
