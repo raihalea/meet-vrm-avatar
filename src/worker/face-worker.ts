@@ -209,17 +209,21 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
     bitmap.close();
     return;
   }
-  // MediaPipe は ts の単調増加を要求
-  if (ts <= lastTs) ts = lastTs + 1;
-  lastTs = ts;
+  // MediaPipe は ts の単調増加を要求、 さらに face と pose を同じ ts で連続呼び出し
+  // すると internal counter 衝突で INVALID_ARGUMENT になる。
+  // → face 用 / pose 用に異なる整数 ts を確保する。
+  let faceTs = Math.floor(ts);
+  if (faceTs <= lastTs) faceTs = lastTs + 1;
+  const poseTs = faceTs + 1;
+  lastTs = poseTs;
 
   let faceResult: FaceLandmarkerResult | null = null;
   let poseResult: PoseLandmarkerResult | null = null;
   try {
-    faceResult = faceLandmarker.detectForVideo(bitmap, ts);
+    faceResult = faceLandmarker.detectForVideo(bitmap, faceTs);
     if (poseLandmarker) {
       try {
-        poseResult = poseLandmarker.detectForVideo(bitmap, ts);
+        poseResult = poseLandmarker.detectForVideo(bitmap, poseTs);
       } catch (e) {
         // pose だけが落ちても face は続ける
         console.warn('[MVA/worker] pose detectForVideo failed', e);
@@ -233,6 +237,8 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
     bitmap.close();
   }
   if (!faceResult) return;
+  // 後続の TRACK 送信時の ts は元の値を踏襲
+  const sendTs = faceTs;
 
   const blendshapes = new Float32Array(BLENDSHAPE_NAMES.length);
   const bsList = faceResult.faceBlendshapes;
@@ -271,7 +277,7 @@ function handleFrame(bitmap: ImageBitmap, ts: number): void {
     }
   }
 
-  postTrack({ type: 'TRACK', blendshapes, headMatrix, pose, ts });
+  postTrack({ type: 'TRACK', blendshapes, headMatrix, pose, ts: sendTs });
 }
 
 function post(msg: OutboundMsg): void {
