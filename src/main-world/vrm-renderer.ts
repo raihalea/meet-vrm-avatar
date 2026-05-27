@@ -83,6 +83,9 @@ export class VrmRenderer {
 
   private smoothing = 0.4;
   private bgColor = new THREE.Color(0x202833);
+  private bgPlane: THREE.Mesh | null = null;
+  private bgPlaneMaterial: THREE.MeshBasicMaterial | null = null;
+  private bgTexture: THREE.Texture | null = null;
   private running = false;
 
   constructor() {
@@ -102,18 +105,60 @@ export class VrmRenderer {
 
     // 巨大な不透明背景プレート (アバターの遥か後ろ)。VRM の半透明描画が
     // 残ったとしても背景が「アルファ 0」に抜けないことを保証する。
-    const bgPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(50, 30),
-      new THREE.MeshBasicMaterial({
-        color: this.bgColor,
-        transparent: false,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    );
-    bgPlane.position.set(0, 1.4, -10);
-    bgPlane.renderOrder = -1000;
-    this.scene.add(bgPlane);
+    // setBackground で色や画像を後から切り替えられる。
+    this.bgPlaneMaterial = new THREE.MeshBasicMaterial({
+      color: this.bgColor,
+      transparent: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.bgPlane = new THREE.Mesh(new THREE.PlaneGeometry(50, 30), this.bgPlaneMaterial);
+    this.bgPlane.position.set(0, 1.4, -10);
+    this.bgPlane.renderOrder = -1000;
+    this.scene.add(this.bgPlane);
+  }
+
+  /**
+   * 背景の色 / 画像を切り替える。
+   * - imageDataUrl が設定されていればテクスチャ表示
+   * - null なら color の単色
+   */
+  setBackground(color: string, imageDataUrl: string | null): void {
+    if (!this.bgPlaneMaterial) return;
+    const parsedColor = new THREE.Color(color);
+    this.bgColor = parsedColor;
+    this.scene.background = parsedColor;
+    if (this.renderer) this.renderer.setClearColor(parsedColor, 1.0);
+
+    if (imageDataUrl) {
+      const loader = new THREE.TextureLoader();
+      loader.load(
+        imageDataUrl,
+        (tex) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          // 古いテクスチャは破棄
+          if (this.bgTexture && this.bgTexture !== tex) this.bgTexture.dispose();
+          this.bgTexture = tex;
+          if (this.bgPlaneMaterial) {
+            this.bgPlaneMaterial.map = tex;
+            // 画像表示時は白カラーで素のテクスチャ色を出す
+            this.bgPlaneMaterial.color.set(0xffffff);
+            this.bgPlaneMaterial.needsUpdate = true;
+          }
+        },
+        undefined,
+        (err) => console.warn('[MVA/main] background texture load failed', err),
+      );
+    } else {
+      // 画像なし → 単色
+      if (this.bgTexture) {
+        this.bgTexture.dispose();
+        this.bgTexture = null;
+      }
+      this.bgPlaneMaterial.map = null;
+      this.bgPlaneMaterial.color.copy(parsedColor);
+      this.bgPlaneMaterial.needsUpdate = true;
+    }
   }
 
   setSmoothing(v: number): void {

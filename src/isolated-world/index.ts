@@ -1,6 +1,6 @@
 // ISOLATED world エントリ: ポート生成、リソース供給、推論ループ (spec §5.2)
 import { MVA, type IsoToMain, type MainToIso, type PortHandshake } from '../shared/protocol.js';
-import { loadSettings, onSettingsChanged, type Settings } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, loadSettings, onSettingsChanged, type Settings } from '../shared/settings.js';
 import { fetchVrm } from './resources.js';
 import { FaceTracker } from './tracker.js';
 
@@ -8,11 +8,7 @@ console.debug('[MVA/iso] content script loaded at', performance.now().toFixed(0)
 
 const tracker = new FaceTracker();
 let mainPort: MessagePort | null = null;
-let settings: Settings = {
-  enabled: true,
-  avatarId: 'default',
-  smoothing: 0.4,
-};
+let settings: Settings = { ...DEFAULT_SETTINGS };
 
 // === MessageChannel を生成し、port2 を MAIN world に渡す ===
 const channel = new MessageChannel();

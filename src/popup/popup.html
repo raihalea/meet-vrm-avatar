@@ -99,8 +99,26 @@
       <input type="range" id="smoothing" min="0" max="0.9" step="0.05" />
     </div>
 
+    <hr style="border: 0; border-top: 1px solid #3a3f4b; margin: 12px 0;" />
+
+    <div class="row">
+      <label for="bg-color">背景色</label>
+      <input type="color" id="bg-color" />
+    </div>
+
+    <div class="row">
+      <label for="bg-image-file">背景画像</label>
+      <input type="file" id="bg-image-file" accept="image/*" style="font-size: 11px; max-width: 160px;" />
+    </div>
+
+    <div class="row" id="bg-image-controls" style="display: none;">
+      <span style="font-size: 11px; color: #9aa0aa;">画像設定中</span>
+      <button id="bg-image-clear" style="background: #3a3f4b; color: #f5f5f7; border: 0; border-radius: 4px; padding: 4px 8px; font-size: 11px; cursor: pointer;">画像をクリア</button>
+    </div>
+
     <p class="note">
       ON/OFF の切り替えは次回のカメラ取得から反映されます (通話中の即時切替は今後対応)。
+      背景画像は最大数MB程度を推奨 (大きすぎると読み込み遅延あり)。
     </p>
 
     <script src="popup.js"></script>

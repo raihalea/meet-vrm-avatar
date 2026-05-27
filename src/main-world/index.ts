@@ -126,6 +126,7 @@ function onPortMessage(ev: MessageEvent<IsoToMain>): void {
 async function handleInit(vrmBuffer: ArrayBuffer, initialSettings: Settings): Promise<void> {
   settings = initialSettings;
   renderer.setSmoothing(settings.smoothing);
+  renderer.setBackground(settings.backgroundColor, settings.backgroundImage);
   await renderer.loadVrm(vrmBuffer);
   console.debug('[MVA/main] VRM loaded, ready resolved');
   resolveReady();
@@ -133,8 +134,16 @@ async function handleInit(vrmBuffer: ArrayBuffer, initialSettings: Settings): Pr
 
 function handleSettingsChange(next: Settings): void {
   const prevEnabled = settings.enabled;
+  const prevBgColor = settings.backgroundColor;
+  const prevBgImage = settings.backgroundImage;
   settings = next;
   renderer.setSmoothing(settings.smoothing);
+  if (
+    settings.backgroundColor !== prevBgColor ||
+    settings.backgroundImage !== prevBgImage
+  ) {
+    renderer.setBackground(settings.backgroundColor, settings.backgroundImage);
+  }
   console.debug('[MVA/main] settings updated', settings);
 
   // M5: 通話中の即時切替
