@@ -378,27 +378,26 @@ export class VrmRenderer {
     const lowerArm = humanoid.getNormalizedBoneNode(`${side}LowerArm`);
     if (!upperArm || !lowerArm) return;
 
-    // VRM T-pose ではこの方向に腕が伸びている (鏡像のため左右が逆になっている
-    // 可能性は実機で要調整)
-    const defaultDir = side === 'left'
-      ? new THREE.Vector3(1, 0, 0)
-      : new THREE.Vector3(-1, 0, 0);
+    // VRM T-pose ではこの方向に腕が伸びている
+    const defaultDir =
+      side === 'left' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(-1, 0, 0);
 
     // 肩 → 肘の方向
     const upperDir = elbow.clone().sub(shoulder);
     if (upperDir.lengthSq() < 1e-6) return;
     upperDir.normalize();
 
-    // upperArm のローカル回転 = default → 目標
     const upperLocalQuat = new THREE.Quaternion().setFromUnitVectors(defaultDir, upperDir);
 
-    // スムージング (slerp で前フレームから補間)
-    const a = this.smoothing;
+    // 腕は MediaPipe Pose Lite の精度限界で揺れやすいため、表情用 smoothing より
+    // 強めの保持率を使う。slider 0 → 0.85, 0.4 → 0.91, 0.9 → 0.985 など、
+    // smoothing が大きいほど更に強める。
+    const armA = 1 - (1 - this.smoothing) * 0.15;
     const upperKey = `${side}Upper`;
     if (!this.smoothedArmQuats[upperKey]) {
       this.smoothedArmQuats[upperKey] = upperLocalQuat.clone();
     } else {
-      this.smoothedArmQuats[upperKey].slerp(upperLocalQuat, 1 - a);
+      this.smoothedArmQuats[upperKey].slerp(upperLocalQuat, 1 - armA);
     }
     upperArm.quaternion.copy(this.smoothedArmQuats[upperKey]);
 
@@ -418,7 +417,7 @@ export class VrmRenderer {
     if (!this.smoothedArmQuats[lowerKey]) {
       this.smoothedArmQuats[lowerKey] = lowerLocalQuat.clone();
     } else {
-      this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - a);
+      this.smoothedArmQuats[lowerKey].slerp(lowerLocalQuat, 1 - armA);
     }
     lowerArm.quaternion.copy(this.smoothedArmQuats[lowerKey]);
   }
